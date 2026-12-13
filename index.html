@@ -1,0 +1,539 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>File System Simulator</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: two columns on desktop (disk map + files left, controls + scheduler right), single column on phones. */
+:root {
+  --bg: #f1f3ef;
+  --surface: #ffffff;
+  --fg: #1c2321;
+  --muted: #5b6763;
+  --line: #d3d9d4;
+  --accent: #0f766e;
+  --accent-fg: #ffffff;
+  --free: #e3e7e2;
+  --sys: #c88a1c;
+  --bad: #c2362b;
+  --good: #2f7d4f;
+  --fs: 52%;
+  --fl: 45%;
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111615; --surface: #192120; --fg: #e5ebe8; --muted: #92a09a; --line: #2b3633;
+    --accent: #4fd1c0; --accent-fg: #07201d; --free: #242d2a; --sys: #d9a441; --bad: #ef6a5e; --good: #6cc48c;
+    --fs: 48%; --fl: 52%;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111615; --surface: #192120; --fg: #e5ebe8; --muted: #92a09a; --line: #2b3633;
+  --accent: #4fd1c0; --accent-fg: #07201d; --free: #242d2a; --sys: #d9a441; --bad: #ef6a5e; --good: #6cc48c;
+  --fs: 48%; --fl: 52%;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-ui); font-size: 14px; line-height: 1.5;
+  padding-block: 24px 40px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; }
+h1 { font-size: 26px; font-weight: 600; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+.sub { color: var(--muted); margin: 2px 0 0; max-width: 60ch; }
+h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 12px; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+.main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+@media (max-width: 880px) { .main { grid-template-columns: minmax(0, 1fr); } }
+
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 16px; min-width: 0; }
+
+/* controls */
+button, select, input {
+  font: inherit; color: var(--fg); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px;
+}
+input, select { min-width: 0; }
+button { cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button:focus-visible, input:focus-visible, select:focus-visible, .cell:focus-visible, tr[tabindex]:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 500; }
+button.primary:hover { filter: brightness(1.08); }
+button.danger { color: var(--bad); }
+button.small { padding: 2px 8px; font-size: 12px; }
+
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: var(--surface); padding: 6px 12px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); font-weight: 500; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.toolbar .spacer { flex: 1; }
+
+/* stats */
+.stats { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 14px; }
+.stat { display: flex; flex-direction: column; }
+.stat b { font-family: var(--font-mono); font-size: 18px; font-weight: 500; }
+.stat span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.bar { height: 6px; background: var(--free); border-radius: 3px; overflow: hidden; display: flex; margin-bottom: 14px; }
+.bar i { display: block; height: 100%; }
+
+/* disk grid */
+#grid { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
+.cell {
+  aspect-ratio: 1; border-radius: 3px; border: 0; padding: 0;
+  font: 500 clamp(7px, 1.35vw, 10px) var(--font-mono); color: transparent;
+  display: grid; place-items: center; cursor: pointer; background: var(--free);
+}
+.cell.data { background: hsl(var(--h) var(--fs) var(--fl)); color: rgba(255,255,255,0.85); }
+.cell.system { background: var(--sys); color: rgba(0,0,0,0.6); }
+.cell.corrupt { background: var(--bad); color: #fff; }
+.cell:hover { color: var(--fg); }
+.cell.data:hover, .cell.corrupt:hover { color: #fff; }
+#grid.focus .cell.dim { opacity: 0.25; }
+.cell.sel { outline: 2px solid var(--fg); outline-offset: 1px; z-index: 1; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; color: var(--muted); font-size: 12px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+.detail { margin: 12px 0 0; padding: 8px 10px; border-left: 3px solid var(--line); background: var(--bg); font-size: 13px; min-height: 40px; }
+
+/* files table */
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; padding: 4px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr[tabindex] { cursor: pointer; }
+tr.active td { background: var(--bg); }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; background: hsl(var(--h) var(--fs) var(--fl)); }
+.swatch.res { background: transparent; border: 1px dashed var(--muted); }
+.structure { font-family: var(--font-mono); font-size: 12px; color: var(--muted); word-break: break-word; min-width: 160px; }
+.pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.pill.warn { color: var(--sys); border-color: var(--sys); }
+.empty { color: var(--muted); padding: 10px 0; }
+
+/* forms */
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.field label { font-size: 12px; color: var(--muted); }
+.field.grow { flex: 1 1 180px; }
+.field input { width: 100%; }
+.note { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+.msg { margin: 10px 0 0; font-size: 13px; min-height: 20px; }
+.msg.err { color: var(--bad); }
+.msg.ok { color: var(--good); }
+
+/* scheduler */
+.chartwrap { overflow-x: auto; margin-top: 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+svg { display: block; }
+.axis { stroke: var(--line); stroke-width: 1; }
+.tick { fill: var(--muted); font: 10px var(--font-mono); }
+.path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.dot { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
+.dot.start { fill: var(--accent); }
+.dot.edge { stroke: var(--sys); }
+.lbl { fill: var(--fg); font: 500 10px var(--font-mono); }
+.compare td, .compare th { padding-right: 14px; }
+.compare tr.best td { color: var(--good); font-weight: 500; }
+.order { font-family: var(--font-mono); font-size: 12px; margin: 10px 0 0; word-break: break-word; }
+
+/* log */
+#log { height: 130px; overflow-y: auto; font: 12px/1.6 var(--font-mono); color: var(--muted); }
+#log div b { color: var(--fg); font-weight: 500; }
+#log .bad { color: var(--bad); }
+
+footer { color: var(--muted); font-size: 12px; }
+@media (prefers-reduced-motion: no-preference) { .cell { transition: opacity .15s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div>
+      <h1>File System Simulator</h1>
+      <p class="sub">A 256-block disk (1 KB per block). Create and delete files to see how FAT, NTFS and ext4 track them, then run a disk scheduler on the same page.</p>
+    </div>
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="File system type" id="fsSeg">
+        <button type="button" data-fs="FAT" aria-pressed="true">FAT</button>
+        <button type="button" data-fs="NTFS" aria-pressed="false">NTFS</button>
+        <button type="button" data-fs="EXT4" aria-pressed="false">ext4</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="main">
+    <div class="col">
+      <section class="panel" aria-labelledby="h-disk">
+        <h2 id="h-disk">Disk</h2>
+        <div class="stats">
+          <div class="stat"><b id="sUsed">0</b><span>Blocks used</span></div>
+          <div class="stat"><b id="sFree">0</b><span>Blocks free</span></div>
+          <div class="stat"><b id="sFrag">0%</b><span>Free-space fragmentation</span></div>
+          <div class="stat"><b id="sLargest">0</b><span>Largest free run</span></div>
+        </div>
+        <div class="bar" id="usebar" aria-hidden="true"></div>
+        <div id="grid" role="group" aria-label="Disk blocks"></div>
+        <div class="legend">
+          <span style="--c: var(--free)">Free</span>
+          <span style="--c: hsl(210 52% 45%)">File data</span>
+          <span style="--c: var(--sys)">System</span>
+          <span style="--c: var(--bad)">Orphaned</span>
+        </div>
+        <div class="detail" id="detail">Click a block or a file to inspect it.</div>
+      </section>
+
+      <section class="panel" aria-labelledby="h-files">
+        <h2 id="h-files">Files</h2>
+        <div class="tablewrap" id="files"></div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel" aria-labelledby="h-create">
+        <h2 id="h-create">Create a file</h2>
+        <div class="row">
+          <div class="field grow"><label for="path">Path</label><input id="path" value="/docs/report.txt" autocomplete="off" spellcheck="false"></div>
+          <div class="field" style="width:110px"><label for="size">Size (bytes)</label><input id="size" type="number" min="1" value="4096"></div>
+          <button type="button" class="primary" id="createBtn">Create</button>
+        </div>
+        <p class="msg" id="createMsg" role="status"></p>
+        <p class="note" id="fsNote"></p>
+        <div class="toolbar" style="margin-top:14px">
+          <button type="button" id="formatBtn">Format disk</button>
+          <button type="button" id="crashBtn" class="danger">Simulate crash</button>
+          <button type="button" id="fsckBtn">Run fsck</button>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="h-sched">
+        <h2 id="h-sched">Disk scheduling</h2>
+        <div class="row">
+          <div class="field"><label for="algo">Algorithm</label>
+            <select id="algo">
+              <option value="fcfs">FCFS</option>
+              <option value="sstf">SSTF</option>
+              <option value="scan" selected>SCAN</option>
+              <option value="look">LOOK</option>
+            </select>
+          </div>
+          <div class="field"><label for="dir">Direction</label>
+            <select id="dir"><option value="up">Toward 199</option><option value="down">Toward 0</option></select>
+          </div>
+          <div class="field" style="width:80px"><label for="head">Head</label><input id="head" type="number" min="0" max="199" value="53"></div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <div class="field grow"><label for="queue">Request queue (cylinders 0 to 199)</label><input id="queue" value="98, 183, 37, 122, 14, 124, 65, 67" autocomplete="off"></div>
+          <button type="button" class="primary" id="runBtn">Run</button>
+        </div>
+        <p class="msg" id="schedMsg" role="status"></p>
+        <div class="order" id="order"></div>
+        <div class="chartwrap"><div id="chart"></div></div>
+        <div class="tablewrap" style="margin-top:14px"><table class="compare" id="compare"></table></div>
+        <p class="note">SCAN travels to the disk edge before reversing. LOOK reverses at the last request.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="h-log">
+        <h2 id="h-log">Log</h2>
+        <div id="log" aria-live="polite"></div>
+      </section>
+    </div>
+  </div>
+
+  <footer>Sample files are loaded on start. Delete one, then create a larger file to watch it split across gaps.</footer>
+</div>
+
+<script>
+(function () {
+  var TOTAL = 256, SYSTEM = 4, BLOCK = 1024, CYL_MAX = 199;
+  var fsType = "FAT";
+  var disk = [], files = [], fat = [];
+  var selected = null, hueNext = 0;
+
+  var NOTES = {
+    FAT: "FAT links each cluster to the next one in a table. Reading a file means following the chain from its first cluster.",
+    NTFS: "NTFS records data runs (start, length) in the MFT. Files of 256 bytes or less live inside the MFT record and use no blocks.",
+    EXT4: "ext4 describes a file as extents (start, length). Contiguous allocation keeps the extent list short."
+  };
+  var SYS_LABEL = { FAT: "Boot sector + FAT", NTFS: "Boot + MFT", EXT4: "Superblock + inode table" };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+
+  var logN = 0;
+  function log(msg, cls) {
+    logN++;
+    var d = document.createElement("div");
+    if (cls) d.className = cls;
+    d.innerHTML = "<b>" + String(logN).padStart(2, "0") + "</b> " + msg;
+    var l = $("log"); l.appendChild(d); l.scrollTop = l.scrollHeight;
+  }
+  function setMsg(id, text, cls) { var m = $(id); m.textContent = text; m.className = "msg" + (cls ? " " + cls : ""); }
+
+  function allocate(path, size, quiet) {
+    if (files.some(function (f) { return f.path === path; })) return "A file named " + path + " already exists.";
+    var needed = Math.ceil(size / BLOCK);
+    if (fsType === "NTFS" && size <= 256) {
+      files.push({ path: path, size: size, blocks: [], hue: 0, resident: true });
+      if (!quiet) log("Created <b>" + esc(path) + "</b> (resident in MFT, 0 blocks)");
+      return null;
+    }
+    var found = [];
+    for (var i = 0; i < TOTAL && found.length < needed; i++) if (!disk[i].used) found.push(i);
+    if (found.length < needed) return "Not enough free space: needs " + needed + " blocks, " + found.length + " free.";
+    var hue = (hueNext * 47 + 205) % 360; hueNext++;
+    found.forEach(function (b) { disk[b] = { used: true, owner: path, type: "data", hue: hue }; });
+    if (fsType === "FAT") {
+      found.forEach(function (b, i) { fat[b] = i + 1 < found.length ? found[i + 1] : 65535; });
+    }
+    files.push({ path: path, size: size, blocks: found, hue: hue, resident: false });
+    if (!quiet) log("Created <b>" + esc(path) + "</b> (" + size + " bytes, " + found.length + " blocks, " + makeRuns(found).length + " fragment(s))");
+    return null;
+  }
+
+  function initDisk(seed) {
+    disk = []; files = []; fat = []; selected = null; hueNext = 0;
+    for (var i = 0; i < TOTAL; i++) { disk.push({ used: false, owner: "none", type: "free" }); fat.push(0); }
+    for (var s = 0; s < SYSTEM; s++) disk[s] = { used: true, owner: "SYSTEM", type: "system" };
+    log("Formatted disk as <b>" + (fsType === "EXT4" ? "ext4" : fsType) + "</b>");
+    if (seed) {
+      allocate("/boot/kernel.img", 6000, true);
+      allocate("/docs/notes.txt", 2500, true);
+      allocate("/home/photo.jpg", 4300, true);
+      allocate("/etc/config.ini", 200, true);
+    }
+    setMsg("createMsg", "", "");
+    render();
+  }
+
+  function makeRuns(blocks) {
+    var runs = [], start = blocks[0], len = 1;
+    for (var i = 1; i < blocks.length; i++) {
+      if (blocks[i] === blocks[i - 1] + 1) len++;
+      else { runs.push([start, len]); start = blocks[i]; len = 1; }
+    }
+    runs.push([start, len]);
+    return runs;
+  }
+
+  function structure(f) {
+    if (f.resident) return "Resident in MFT record";
+    if (fsType === "FAT") return f.blocks.join(" → ") + " → EOF";
+    var label = fsType === "NTFS" ? "run" : "extent";
+    return makeRuns(f.blocks).map(function (r) { return "[" + label + " start " + r[0] + ", len " + r[1] + "]"; }).join(" ");
+  }
+
+  function render() {
+    // grid
+    var g = $("grid"); g.innerHTML = "";
+    g.className = selected ? "focus" : "";
+    var selFile = files.filter(function (f) { return f.path === selected; })[0];
+    for (var i = 0; i < TOTAL; i++) {
+      var d = document.createElement("button");
+      d.type = "button";
+      var b = disk[i];
+      d.className = "cell " + b.type;
+      if (b.type === "data") d.style.setProperty("--h", b.hue);
+      if (selected && b.owner !== selected) d.className += " dim";
+      if (selected && b.owner === selected) d.className += " sel";
+      d.textContent = i;
+      d.setAttribute("aria-label", "Block " + i + ", " + (b.used ? b.owner : "free"));
+      d.dataset.i = i;
+      g.appendChild(d);
+    }
+    // stats
+    var used = 0, free = 0, run = 0, biggest = 0, sys = 0, orphan = 0, data = 0;
+    for (var j = 0; j < TOTAL; j++) {
+      if (disk[j].used) { used++; run = 0; if (disk[j].type === "system") sys++; else if (disk[j].type === "corrupt") orphan++; else data++; }
+      else { free++; run++; if (run > biggest) biggest = run; }
+    }
+    $("sUsed").textContent = used; $("sFree").textContent = free; $("sLargest").textContent = biggest;
+    $("sFrag").textContent = (free > 0 ? (1 - biggest / free) * 100 : 0).toFixed(1) + "%";
+    $("usebar").innerHTML =
+      '<i style="width:' + (sys / TOTAL * 100) + '%;background:var(--sys)"></i>' +
+      '<i style="width:' + (data / TOTAL * 100) + '%;background:var(--accent)"></i>' +
+      '<i style="width:' + (orphan / TOTAL * 100) + '%;background:var(--bad)"></i>';
+
+    // files table
+    var box = $("files");
+    if (!files.length) { box.innerHTML = '<div class="empty">No files yet. Create one to see how it is stored.</div>'; }
+    else {
+      var h = '<table><thead><tr><th>File</th><th>Size</th><th>Blocks</th><th>' + (fsType === "FAT" ? "Cluster chain" : fsType === "NTFS" ? "Data runs" : "Extents") + '</th><th></th></tr></thead><tbody>';
+      files.forEach(function (f, idx) {
+        var frags = f.resident ? 0 : makeRuns(f.blocks).length;
+        h += '<tr tabindex="0" data-idx="' + idx + '" class="' + (f.path === selected ? "active" : "") + '">' +
+          '<td><span class="swatch' + (f.resident ? " res" : "") + '" style="--h:' + f.hue + '"></span>' + esc(f.path) + '</td>' +
+          '<td class="mono">' + f.size.toLocaleString() + ' B</td>' +
+          '<td class="mono">' + f.blocks.length + (frags > 1 ? ' <span class="pill warn">' + frags + ' fragments</span>' : '') + '</td>' +
+          '<td class="structure">' + esc(structure(f)) + '</td>' +
+          '<td><button type="button" class="small danger" data-del="' + idx + '">Delete</button></td></tr>';
+      });
+      box.innerHTML = h + '</tbody></table>';
+    }
+    $("fsNote").textContent = NOTES[fsType] + " System area: " + SYS_LABEL[fsType] + " (blocks 0 to " + (SYSTEM - 1) + ").";
+    var seg = document.querySelectorAll("#fsSeg button");
+    for (var k = 0; k < seg.length; k++) seg[k].setAttribute("aria-pressed", seg[k].dataset.fs === fsType ? "true" : "false");
+
+    if (selFile) {
+      $("detail").innerHTML = "<b>" + esc(selFile.path) + "</b>, " + selFile.size.toLocaleString() + " bytes. " + esc(structure(selFile));
+    }
+  }
+
+  function showBlock(i) {
+    var b = disk[i], t = "Block " + i + ": ";
+    if (b.type === "free") t += "free.";
+    else if (b.type === "system") t += "system area (" + SYS_LABEL[fsType] + ").";
+    else if (b.type === "corrupt") t += "marked used but no file owns it. Run fsck to reclaim it.";
+    else {
+      t += "belongs to <b>" + esc(b.owner) + "</b>.";
+      if (fsType === "FAT") t += " FAT entry: " + (fat[i] === 65535 ? "EOF" : "next cluster " + fat[i]) + ".";
+    }
+    $("detail").innerHTML = t;
+    selected = b.type === "data" ? b.owner : null;
+    render();
+    $("detail").innerHTML = t;
+  }
+
+  // events
+  $("grid").addEventListener("click", function (e) {
+    var c = e.target.closest(".cell"); if (c) showBlock(parseInt(c.dataset.i, 10));
+  });
+  $("files").addEventListener("click", function (e) {
+    var del = e.target.closest("[data-del]");
+    if (del) { deleteFile(parseInt(del.dataset.del, 10)); return; }
+    var tr = e.target.closest("tr[data-idx]");
+    if (tr) { var f = files[parseInt(tr.dataset.idx, 10)]; selected = selected === f.path ? null : f.path; if (!selected) $("detail").textContent = "Click a block or a file to inspect it."; render(); }
+  });
+  $("files").addEventListener("keydown", function (e) {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches("tr[data-idx]")) { e.preventDefault(); e.target.click(); }
+  });
+  $("fsSeg").addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (!b || b.dataset.fs === fsType) return;
+    fsType = b.dataset.fs; initDisk(true);
+  });
+  $("formatBtn").addEventListener("click", function () { initDisk(false); });
+  $("createBtn").addEventListener("click", function () {
+    var path = $("path").value.trim(), size = parseInt($("size").value, 10);
+    if (!path || path.charAt(0) !== "/") { setMsg("createMsg", "Enter an absolute path that starts with /.", "err"); return; }
+    if (isNaN(size) || size <= 0) { setMsg("createMsg", "Enter a size of at least 1 byte.", "err"); return; }
+    var err = allocate(path, size, false);
+    if (err) { setMsg("createMsg", err, "err"); log(esc(err), "bad"); return; }
+    selected = path;
+    setMsg("createMsg", "Created " + path + ".", "ok");
+    render();
+    var f = files[files.length - 1];
+    $("detail").innerHTML = "<b>" + esc(f.path) + "</b>, " + f.size.toLocaleString() + " bytes. " + esc(structure(f));
+  });
+  function deleteFile(idx) {
+    var f = files[idx];
+    f.blocks.forEach(function (b) { disk[b] = { used: false, owner: "none", type: "free" }; fat[b] = 0; });
+    files.splice(idx, 1);
+    if (selected === f.path) { selected = null; $("detail").textContent = "Click a block or a file to inspect it."; }
+    log("Deleted <b>" + esc(f.path) + "</b> (" + f.blocks.length + " blocks freed)");
+    render();
+  }
+  $("crashBtn").addEventListener("click", function () {
+    for (var i = 0; i < TOTAL; i++) {
+      if (!disk[i].used) {
+        disk[i] = { used: true, owner: "ORPHAN", type: "corrupt" };
+        log("CRASH: block " + i + " marked used but belongs to no file", "bad");
+        selected = null; render(); return;
+      }
+    }
+    log("Crash had no effect: the disk is full", "bad");
+  });
+  $("fsckBtn").addEventListener("click", function () {
+    var fixed = 0;
+    for (var i = 0; i < TOTAL; i++) if (disk[i].type === "corrupt") { disk[i] = { used: false, owner: "none", type: "free" }; fixed++; }
+    log("fsck: reclaimed <b>" + fixed + "</b> orphaned block(s)");
+    render();
+  });
+
+  // ---- disk scheduling ----
+  function schedule(algo, head, reqs, dir) {
+    var path = [head], pending, cur = head;
+    var up = reqs.filter(function (r) { return r >= head; }).sort(function (a, b) { return a - b; });
+    var down = reqs.filter(function (r) { return r < head; }).sort(function (a, b) { return b - a; });
+    if (algo === "fcfs") { path = path.concat(reqs); }
+    else if (algo === "sstf") {
+      pending = reqs.slice();
+      while (pending.length) {
+        var best = 0;
+        for (var i = 1; i < pending.length; i++) if (Math.abs(pending[i] - cur) < Math.abs(pending[best] - cur)) best = i;
+        cur = pending[best]; path.push(cur); pending.splice(best, 1);
+      }
+    } else {
+      var first = dir === "up" ? up : down.slice().reverse().reverse();
+      var second = dir === "up" ? down : up.slice().reverse();
+      if (dir === "down") { first = down; second = up; }
+      path = path.concat(first);
+      if (algo === "scan" && (second.length || first.length)) path.push(dir === "up" ? CYL_MAX : 0);
+      path = path.concat(second);
+    }
+    var total = 0;
+    for (var k = 1; k < path.length; k++) total += Math.abs(path[k] - path[k - 1]);
+    return { path: path, total: total, reqs: reqs };
+  }
+
+  function drawChart(res) {
+    var W = 620, padL = 16, padR = 16, top = 30, step = 30, n = res.path.length;
+    var H = top + (n - 1) * step + 24;
+    function x(c) { return padL + (c / CYL_MAX) * (W - padL - padR); }
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="Head movement chart">';
+    [0, 50, 100, 150, 199].forEach(function (t) {
+      s += '<line class="axis" x1="' + x(t) + '" y1="' + (top - 8) + '" x2="' + x(t) + '" y2="' + (H - 12) + '"/>' +
+           '<text class="tick" x="' + x(t) + '" y="12" text-anchor="' + (t === 0 ? "start" : t === 199 ? "end" : "middle") + '">' + t + '</text>';
+    });
+    var pts = res.path.map(function (c, i) { return x(c) + "," + (top + i * step); }).join(" ");
+    s += '<polyline class="path" points="' + pts + '"/>';
+    res.path.forEach(function (c, i) {
+      var isReq = i > 0 && res.reqs.indexOf(c) !== -1;
+      var cls = i === 0 ? "dot start" : isReq ? "dot" : "dot edge";
+      var anchor = c > CYL_MAX * 0.85 ? "end" : c < CYL_MAX * 0.1 ? "start" : "middle";
+      var dx = anchor === "end" ? -9 : anchor === "start" ? 9 : 0;
+      s += '<circle class="' + cls + '" cx="' + x(c) + '" cy="' + (top + i * step) + '" r="4.5"/>' +
+           '<text class="lbl" x="' + (x(c) + dx) + '" y="' + (top + i * step - 9) + '" text-anchor="' + anchor + '">' + c + '</text>';
+    });
+    $("chart").innerHTML = s + "</svg>";
+  }
+
+  function runScheduler() {
+    var algo = $("algo").value, dir = $("dir").value, head = parseInt($("head").value, 10);
+    var parts = $("queue").value.split(","), reqs = [], bad = false;
+    parts.forEach(function (p) {
+      if (!p.trim()) return;
+      var n = parseInt(p, 10);
+      if (isNaN(n) || n < 0 || n > CYL_MAX) bad = true; else reqs.push(n);
+    });
+    if (isNaN(head) || head < 0 || head > CYL_MAX) { setMsg("schedMsg", "Head position must be between 0 and 199.", "err"); return; }
+    if (bad) { setMsg("schedMsg", "Every request must be a number from 0 to 199, separated by commas.", "err"); return; }
+    if (!reqs.length) { setMsg("schedMsg", "Add at least one request to the queue.", "err"); return; }
+    setMsg("schedMsg", "", "");
+    var res = schedule(algo, head, reqs, dir);
+    $("order").innerHTML = "<b>" + algo.toUpperCase() + "</b> &nbsp;" + res.path.join(" → ") + " &nbsp;| total seek <b>" + res.total + "</b> cylinders";
+    drawChart(res);
+
+    var all = ["fcfs", "sstf", "scan", "look"].map(function (a) { return { a: a, r: schedule(a, head, reqs, dir) }; });
+    var min = Math.min.apply(null, all.map(function (o) { return o.r.total; }));
+    var t = "<thead><tr><th>Algorithm</th><th>Total seek</th><th>Avg per request</th></tr></thead><tbody>";
+    all.forEach(function (o) {
+      t += '<tr class="' + (o.r.total === min ? "best" : "") + '"><td>' + o.a.toUpperCase() + (o.a === algo ? " (selected)" : "") + '</td><td class="mono">' + o.r.total + '</td><td class="mono">' + (o.r.total / reqs.length).toFixed(1) + "</td></tr>";
+    });
+    $("compare").innerHTML = t + "</tbody>";
+    log("Scheduler " + algo.toUpperCase() + ": total seek = <b>" + res.total + "</b>");
+  }
+  $("runBtn").addEventListener("click", runScheduler);
+  ["algo", "dir"].forEach(function (id) { $(id).addEventListener("change", runScheduler); });
+
+  initDisk(true);
+  runScheduler();
+})();
+</script>
+</body></html>
